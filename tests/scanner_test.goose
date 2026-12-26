@@ -83,8 +83,15 @@ fn main() {
     let dv2, de2 = cli::take_value(dsc, buf_argv[..]);
     assert(de2 == cli::Error.Ok && dv2 == "out.bin");
 
-    // 3. Error cases: missing value, invalid long flags, embedded NUL, bad short char
-    let bad_argv: const u8[:][5] = ["--=val", "---triple", "--bad!key=1", "--ok=a\x00b", "--dangling"];
+    // 3. Error cases: missing value, invalid long flags, embedded NUL (short & SWAR >= 8 bytes), bad short char
+    let bad_argv: const u8[:][6] = [
+        "--=val",
+        "---triple",
+        "--bad!key=1",
+        "--ok=a\x00b",
+        "--longflagname=abcdefgh\x00ijkl",
+        "--dangling",
+    ];
     var bsc = cli::new_scanner(0);
     let bt1 = cli::next(bsc, bad_argv[..]);
     assert(bt1.kind == cli::TokenKind.Error && bt1.err == cli::Error.InvalidArg);
@@ -94,10 +101,21 @@ fn main() {
     assert(bt3.kind == cli::TokenKind.Error && bt3.err == cli::Error.InvalidArg);
     let bt4 = cli::next(bsc, bad_argv[..]);
     assert(bt4.kind == cli::TokenKind.Error && bt4.err == cli::Error.InvalidArg);
+    let bt4b = cli::next(bsc, bad_argv[..]);
+    assert(bt4b.kind == cli::TokenKind.Error && bt4b.err == cli::Error.InvalidArg);
     let bt5 = cli::next(bsc, bad_argv[..]);
     assert(bt5.kind == cli::TokenKind.LongFlag && bt5.name == "dangling");
     let _, missing_err = cli::take_value(bsc, bad_argv[..]);
     assert(missing_err == cli::Error.MissingValue);
+
+    // 4. Long case-folded flag name (>= 16 bytes, SWAR 8-byte eq_fold path)
+    let long_argv: const u8[:][2] = ["app", "--DEVICE-SCALE-FACTOR=2"];
+    var lsc = cli::new_scanner(1);
+    let lt = cli::next(lsc, long_argv[..]);
+    assert(cli::match_flag_fold(lt, "device-scale-factor", 0));
+    assert(!cli::match_flag_fold(lt, "device-scale-factoX", 0));
+    let lv, le = cli::take_value(lsc, long_argv[..]);
+    assert(le == cli::Error.Ok && lv == "2");
 
     assert(cli::error_name(cli::Error.Ok) == "Ok");
     assert(cli::error_name(cli::Error.MissingValue) == "MissingValue");

@@ -48,3 +48,14 @@ test: check
 # Run static G-CRAP complexity radar
 crap target="." threshold="25.0":
     goose-lit crap "{{ target }}" --threshold {{ threshold }}
+
+# Run compiled -O2 CLI microbenchmark suite
+[unix]
+bench:
+    mkdir -p bin
+    goose build -O2 -o bin/bench_cli bench/bench_cli.goose
+    ./bin/bench_cli
+
+[windows]
+bench:
+    New-Item -ItemType Directory -Force bin | Out-Null; goose build -O2 -o bin/bench_cli.exe bench/bench_cli.goose; ./bin/bench_cli.exe

@@ -8,9 +8,13 @@ import std;
 import cli from "..";
 
 fn main() {
-    // 1. u64 & u32 parsing + overflow/range checks
+    // 1. u64 & u32 parsing + overflow/range checks (including 18/19/20-digit boundaries)
     let u0, eu0 = cli::parse_u64("0");
     assert(eu0 == cli::Error.Ok && u0 == 0);
+    let u18, eu18 = cli::parse_u64("999999999999999999");
+    assert(eu18 == cli::Error.Ok && u18 == 999999999999999999);
+    let u19, eu19 = cli::parse_u64("9999999999999999999");
+    assert(eu19 == cli::Error.Ok && u19 == 9999999999999999999);
     let umax, eumax = cli::parse_u64("18446744073709551615");
     assert(eumax == cli::Error.Ok && umax == 18446744073709551615);
     let _, euovf = cli::parse_u64("18446744073709551616");
@@ -77,7 +81,7 @@ fn main() {
     assert(em2 == cli::Error.Ok && m2 == 1);
 
     // 5. Integrated scanner take_* helpers
-    let argv: const u8[:][9] = [
+    let argv: const u8[:][13] = [
         "--width=1280",
         "--offset",
         "-50",
@@ -87,6 +91,10 @@ fn main() {
         "frameless",
         "--retries",
         "4",
+        "--fd",
+        "-9",
+        "--strict",
+        "yes",
     ];
     var sc = cli::new_scanner(0);
 
@@ -119,6 +127,16 @@ fn main() {
     assert(cli::match_flag(t_r, "retries"));
     let retries, er = cli::take_u64(sc, argv[..]);
     assert(er == cli::Error.Ok && retries == 4);
+
+    let t_fd = cli::next(sc, argv[..]);
+    assert(cli::match_flag(t_fd, "fd"));
+    let fd, efd = cli::take_i64(sc, argv[..]);
+    assert(efd == cli::Error.Ok && fd == -9);
+
+    let t_st = cli::next(sc, argv[..]);
+    assert(cli::match_flag(t_st, "strict"));
+    let st, est = cli::take_bool(sc, argv[..]);
+    assert(est == cli::Error.Ok && st);
 
     // CHECK: parse_ok=true
     print("parse_ok=true\n");

@@ -14,40 +14,32 @@ checkfree fn new_scanner(start_idx: i64 = 1) -> Scanner {
     return Scanner { idx: idx, .. };
 }
 
-// Returns true when `s` contains an embedded NUL byte (`0x00`).
+// Returns true when `s` contains an embedded NUL byte (`0x00`) using short scalar + 64-bit SWAR scanning.
 checkfree fn has_nul_byte(s: const u8[:]) -> bool {
-    for c in s {
-        if c == 0 { return true; }
+    let n = s.len;
+    if n < 8 {
+        for c in s {
+            if c == 0 { return true; }
+        }
+        return false;
     }
-    return false;
+    for k in (n >> 3) {
+        if gc_swar_has_zero(gc_read_le_u64(s, k << 3)) { return true; }
+    }
+    return gc_swar_has_zero(gc_read_le_u64(s, n - 8));
 }
 
-// Validates a long flag name (`[a-zA-Z0-9]` followed by `[a-zA-Z0-9._-]*`).
+// Validates a long flag name (`[a-zA-Z0-9]` followed by `[a-zA-Z0-9._-]*`) via a branchless LUT loop.
 // Rejects empty names (`--=val`), leading hyphens (`---foo`), and control or punctuation bytes.
 // Defense(flag-syntax): Rejects empty names, leading hyphens, and non-identifier bytes in long flag keys.
 // Cost: malformed tokens like "--=val" or "---flag" could collide with positional parsing or inject switch keys.
 checkfree fn is_valid_flag_name(name: const u8[:]) -> bool {
-    guard name.len > 0 else { return false; }
-    let first = name[0];
-    let first_ok = (first >= 'a' && first <= 'z')
-        || (first >= 'A' && first <= 'Z')
-        || (first >= '0' && first <= '9');
-    guard first_ok else { return false; }
+    guard name.len > 0 && (CLI_CHAR_LUT[name[0]] & CLI_ALNUM) != 0 else { return false; }
+    var acc: u8 = CLI_FLAG_CHAR;
     for c in name {
-        let alnum = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9');
-        guard alnum || c == '-' || c == '_' || c == '.' else { return false; }
+        acc &= CLI_CHAR_LUT[c];
     }
-    return true;
-}
-
-checkfree fn find_eq_from(s: const u8[:], start: i64) -> i64 {
-    guard start >= 0 && start <= s.len else { return -1; }
-    var i = start;
-    while i < s.len {
-        if s[i] == '=' { return i; }
-        i = i + 1;
-    }
-    return -1;
+    return acc != 0;
 }
 
 // Returns the number of unconsumed whole `argv` elements remaining after the current cursor.
@@ -60,7 +52,7 @@ checkfree fn remaining<S>(sc: const Scanner&, argv: const S[:]) -> i64 {
 //
 // Example:
 //   match_flag(tok, "port", 'p') -> true for `--port`, `--port=80`, `-p`
-checkfree fn match_flag(tok: const Token&, long_name: const u8[:], short_ch: u8 = 0) -> bool {
+checkfree inline fn match_flag(tok: const Token&, long_name: const u8[:], short_ch: u8 = 0) -> bool {
     if tok.kind == TokenKind.LongFlag {
         return long_name.len > 0 && tok.name == long_name;
     }
@@ -71,9 +63,15 @@ checkfree fn match_flag(tok: const Token&, long_name: const u8[:], short_ch: u8 
 }
 
 // Matches `tok` against ASCII case-insensitive `long_name` or exact `short_ch`.
-checkfree fn match_flag_fold(tok: const Token&, long_name: const u8[:], short_ch: u8 = 0) -> bool {
+checkfree inline fn match_flag_fold(
+    tok:       const Token&,
+    long_name: const u8[:],
+    short_ch:  u8 = 0,
+) -> bool {
     if tok.kind == TokenKind.LongFlag {
-        return long_name.len > 0 && gc_ascii_eq_fold(tok.name, long_name);
+        return long_name.len > 0
+            && tok.name.len == long_name.len
+            && gc_ascii_eq_fold(tok.name, long_name);
     }
     if tok.kind == TokenKind.ShortFlag {
         return short_ch != 0 && tok.short == short_ch;
@@ -82,78 +80,64 @@ checkfree fn match_flag_fold(tok: const Token&, long_name: const u8[:], short_ch
 }
 
 // Returns `Error.UnexpectedValue` if a boolean flag was given an inline `=val`.
-checkfree fn expect_no_value(tok: const Token&) -> Error {
+checkfree inline fn expect_no_value(tok: const Token&) -> Error {
     if tok.has_inline_val { return Error.UnexpectedValue; }
     return Error.Ok;
 }
 
-checkfree fn scan_long_flag(sc: Scanner&, arg: const u8[:], arg_idx: i64) -> Token {
-    let eq = find_eq_from(arg, 2);
-    if eq >= 2 && eq < arg.len {
-        let name = arg[2..eq];
-        guard is_valid_flag_name(name) else {
-            return Token {
-                kind:       TokenKind.Error,
-                raw:        arg,
-                name:       arg[0..0],
-                inline_val: arg[0..0],
-                arg_index:  arg_idx,
-                err:        Error.InvalidArg,
-                ..
-            };
+checkfree inline fn make_invalid_tok(arg: const u8[:], arg_idx: i64) -> Token {
+    return Token {
+        kind:       TokenKind.Error,
+        raw:        arg,
+        name:       arg[0..0],
+        inline_val: arg[0..0],
+        arg_index:  arg_idx,
+        err:        Error.InvalidArg,
+        ..
+    };
+}
+
+// Single-pass long-flag scanner: validates `[a-zA-Z0-9][a-zA-Z0-9._-]*`, detects '=', and rejects NULs.
+checkfree inline fn scan_long_flag(sc: Scanner&, arg: const u8[:], arg_idx: i64) -> Token {
+    let n = arg.len;
+    guard n > 2 && (CLI_CHAR_LUT[arg[2]] & CLI_ALNUM) != 0 else {
+        return make_invalid_tok(arg, arg_idx);
+    }
+    var i: i64 = 3;
+    while i < n {
+        let c = arg[i];
+        if (CLI_CHAR_LUT[c] & CLI_FLAG_CHAR) != 0 {
+            i += 1;
+            continue;
         }
-        let val_start = eq + 1;
-        guard val_start >= 0 && val_start <= arg.len else {
-            return Token {
-                kind:       TokenKind.Error,
-                raw:        arg,
-                name:       arg[0..0],
-                inline_val: arg[0..0],
-                arg_index:  arg_idx,
-                err:        Error.InvalidArg,
-                ..
-            };
+        guard c == '=' else {
+            return make_invalid_tok(arg, arg_idx);
+        }
+        let val_start = i + 1;
+        guard val_start <= n else {
+            return make_invalid_tok(arg, arg_idx);
+        }
+        let val = arg[val_start..];
+        guard !has_nul_byte(val) else {
+            return make_invalid_tok(arg, arg_idx);
         }
         sc.pending_inline = true;
         sc.inline_start = val_start;
         return Token {
             kind:           TokenKind.LongFlag,
             raw:            arg,
-            name:           name,
-            inline_val:     arg[val_start..],
+            name:           arg[2..i],
+            inline_val:     val,
             has_inline_val: true,
             arg_index:      arg_idx,
             err:            Error.Ok,
             ..
         };
     }
-    guard arg.len >= 2 else {
-        return Token {
-            kind:       TokenKind.Error,
-            raw:        arg,
-            name:       arg[0..0],
-            inline_val: arg[0..0],
-            arg_index:  arg_idx,
-            err:        Error.InvalidArg,
-            ..
-        };
-    }
-    let name = arg[2..];
-    guard is_valid_flag_name(name) else {
-        return Token {
-            kind:       TokenKind.Error,
-            raw:        arg,
-            name:       arg[0..0],
-            inline_val: arg[0..0],
-            arg_index:  arg_idx,
-            err:        Error.InvalidArg,
-            ..
-        };
-    }
     return Token {
         kind:           TokenKind.LongFlag,
         raw:            arg,
-        name:           name,
+        name:           arg[2..],
         inline_val:     arg[0..0],
         has_inline_val: false,
         arg_index:      arg_idx,
@@ -165,28 +149,12 @@ checkfree fn scan_long_flag(sc: Scanner&, arg: const u8[:], arg_idx: i64) -> Tok
 checkfree fn scan_short_step(sc: Scanner&, arg: const u8[:], arg_idx: i64, pos: i64) -> Token {
     guard pos >= 1 && pos < arg.len else {
         sc.in_short = false;
-        return Token {
-            kind:       TokenKind.Error,
-            raw:        arg,
-            name:       arg[0..0],
-            inline_val: arg[0..0],
-            arg_index:  arg_idx,
-            err:        Error.InvalidArg,
-            ..
-        };
+        return make_invalid_tok(arg, arg_idx);
     }
     let ch = arg[pos];
-    guard ch > 0x20 && ch != 0x7F && ch != '=' else {
+    guard (CLI_CHAR_LUT[ch] & CLI_SHORT_OK) != 0 else {
         sc.in_short = false;
-        return Token {
-            kind:       TokenKind.Error,
-            raw:        arg,
-            name:       arg[0..0],
-            inline_val: arg[0..0],
-            arg_index:  arg_idx,
-            err:        Error.InvalidArg,
-            ..
-        };
+        return make_invalid_tok(arg, arg_idx);
     }
     let next_pos = pos + 1;
     sc.short_pos = next_pos;
@@ -205,33 +173,17 @@ checkfree fn scan_short_step(sc: Scanner&, arg: const u8[:], arg_idx: i64, pos: 
 }
 
 checkfree fn scan_arg_token(sc: Scanner&, arg: const u8[:], i: i64) -> Token {
-    if has_nul_byte(arg) {
-        return Token {
-            kind:       TokenKind.Error,
-            raw:        arg,
-            name:       arg[0..0],
-            inline_val: arg[0..0],
-            arg_index:  i,
-            err:        Error.InvalidArg,
-            ..
-        };
-    }
-    if sc.after_double_dash {
-        return Token {
-            kind:       TokenKind.Positional,
-            raw:        arg,
-            name:       arg,
-            inline_val: arg[0..0],
-            arg_index:  i,
-            err:        Error.Ok,
-            ..
-        };
-    }
-    if arg.len >= 2 && arg[0] == '-' && arg[1] == '-' {
-        return scan_long_flag(sc, arg, i);
-    }
-    if arg.len >= 2 && arg[0] == '-' {
+    if !sc.after_double_dash && arg.len >= 2 && arg[0] == '-' {
+        if arg[1] == '-' {
+            return scan_long_flag(sc, arg, i);
+        }
+        guard !has_nul_byte(arg) else {
+            return make_invalid_tok(arg, i);
+        }
         return scan_short_step(sc, arg, i, 1);
+    }
+    guard !has_nul_byte(arg) else {
+        return make_invalid_tok(arg, i);
     }
     return Token {
         kind:       TokenKind.Positional,
@@ -253,9 +205,10 @@ checkfree fn scan_arg_token(sc: Scanner&, arg: const u8[:], i: i64) -> Token {
 // Invariant(double-dash-terminator): Sets after_double_dash once on "--" and emits every subsequent token verbatim as Positional without re-interpreting flags.
 // Cost: filenames starting with '-' cannot be passed safely after '--' or could trigger option injection.
 checkfree fn next<S>(sc: Scanner&, argv: const S[:]) -> Token {
+    let argc = argv.len;
     sc.pending_inline = false;
     let cur_i = sc.cur_idx;
-    if sc.in_short && cur_i >= 0 && cur_i < argv.len {
+    if sc.in_short && cur_i >= 0 && cur_i < argc {
         let cur_arg: const u8[:] = argv[cur_i];
         let sp = sc.short_pos;
         if sp >= 1 && sp < cur_arg.len {
@@ -266,9 +219,9 @@ checkfree fn next<S>(sc: Scanner&, argv: const S[:]) -> Token {
         sc.in_short = false;
     }
 
-    while sc.idx >= 0 && sc.idx < argv.len {
+    while sc.idx >= 0 && sc.idx < argc {
         let i = sc.idx;
-        guard i >= 0 && i < argv.len else { break; }
+        guard i >= 0 && i < argc else { break; }
         let arg: const u8[:] = argv[i];
         sc.idx = i + 1;
         sc.cur_idx = i;

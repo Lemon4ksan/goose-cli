@@ -9,7 +9,7 @@ fn main() {
     let modes: const u8[:][3] = ["classic", "compact", "vertical"];
 
     var verbose = false;
-    var port:       u64 = 0;
+    var port:       i64 = 0;
     var mode_idx:   i64 = 0;
     var target_idx: i64 = -1;
 
@@ -24,7 +24,7 @@ fn main() {
         } else if cli::match_flag(tok, "port", 'p') {
             let p, err = cli::take_u64_range(sc, argv[..], 1, 65535);
             assert(err == cli::Error.Ok);
-            port = p;
+            port = p as! i64;
         } else if cli::match_flag(tok, "mode", 'm') {
             let m, err = cli::take_enum(sc, argv[..], modes[..]);
             assert(err == cli::Error.Ok);
@@ -34,6 +34,7 @@ fn main() {
         }
     }
 
+    assert(cli::is_valid_flag_name("port"));
     assert(verbose && port == 8080 && mode_idx == 1 && target_idx == 5 && argv[target_idx] == "index.html");
 
     let opts: cli::OptionSpec[2] = [

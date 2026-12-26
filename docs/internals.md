@@ -16,7 +16,7 @@ None.
 
 ### `core/parse.goose`
 
-[`core/parse.goose:64`](../core/parse.goose#L64) (`i64-min-overflow`)
+[`core/parse.goose:140`](../core/parse.goose#L140) (`i64-min-overflow`)
 
 Accumulates signed digits as an unsigned u64 magnitude capped at 2^63 for
 negatives and 2^63-1 for positives.
@@ -26,7 +26,7 @@ Cost: signed negation overflow or rejecting valid i64 minimum
 
 ### `core/scanner.goose`
 
-[`core/scanner.goose:27`](../core/scanner.goose#L27) (`flag-syntax`)
+[`core/scanner.goose:34`](../core/scanner.goose#L34) (`flag-syntax`)
 
 Rejects empty names, leading hyphens, and non-identifier bytes in long flag
 keys.
@@ -36,7 +36,7 @@ parsing or inject switch keys.
 
 ### `core/types.goose`
 
-[`core/types.goose:98`](../core/types.goose#L98) (`bounds-overflow`)
+[`core/types.goose:156`](../core/types.goose#L156) (`bounds-overflow`)
 
 Compares s.len against out.cap - out.len before appending into fixed buffers.
 
@@ -57,7 +57,7 @@ BufferTooSmall.
 
 ### `core/scanner.goose`
 
-[`core/scanner.goose:253`](../core/scanner.goose#L253) (`double-dash-terminator`)
+[`core/scanner.goose:205`](../core/scanner.goose#L205) (`double-dash-terminator`)
 
 Sets after_double_dash once on "--" and emits every subsequent token verbatim as
 Positional without re-interpreting flags.
