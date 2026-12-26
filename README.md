@@ -13,7 +13,7 @@ Zero-allocation CLI argument scanner, strict typed value parsers, and aligned he
 
 ```goose
 import std;
-import cli from "github.com/Lemon4ksan/goose-cli@v0.1.0";
+import cli from "Lemon4ksan/goose-cli@v0.1.0";
 
 fn main() {
     let argv: const u8[:][5] = ["app", "-v", "--port=8080", "--mode", "compact"];
